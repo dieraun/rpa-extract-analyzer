@@ -61,7 +61,9 @@ def _is_within(root: Path, candidate: Path) -> bool:
     """
 
     try:
-        return os.path.commonpath((str(root), str(candidate))) == str(root)
+        root_text = os.path.normcase(str(root))
+        candidate_text = os.path.normcase(str(candidate))
+        return os.path.commonpath((root_text, candidate_text)) == root_text
     except ValueError:
         # Different drives on Windows.
         return False
@@ -151,6 +153,15 @@ def scan_game(
             dirnames[:] = []
             continue
 
+        visited_entries += 1
+        if visited_entries > max_entries:
+            warnings.append(
+                f"已扫描超过 {max_entries} 个文件/目录，后续结果被截断"
+            )
+            limit_reached = True
+            dirnames[:] = []
+            break
+
         if depth >= max_depth:
             if dirnames:
                 warnings.append(f"达到目录深度上限 {max_depth}: {current}")
@@ -159,13 +170,20 @@ def scan_game(
         # Prune symlinked/junction directories before os.walk descends into
         # them.  ``followlinks=False`` is a second line of defence.
         kept_dirs: list[str] = []
+        isjunction = getattr(os.path, "isjunction", None)
         for dirname in sorted(dirnames, key=str.casefold):
             child = current / dirname
             try:
-                if child.is_symlink() or Path(os.path.realpath(child)).is_symlink():
+                if child.is_symlink() or (isjunction is not None and isjunction(child)):
                     warnings.append(f"已跳过目录链接: {child}")
                     continue
-                if not _is_within(game_root, Path(os.path.realpath(child))):
+                real_child = Path(os.path.realpath(child))
+                # On Python < 3.12 os.path.isjunction is unavailable; a
+                # junction still makes realpath differ from the walked path.
+                if os.path.normcase(str(real_child)) != os.path.normcase(str(child)):
+                    warnings.append(f"已跳过目录链接: {child}")
+                    continue
+                if not _is_within(game_root, real_child):
                     warnings.append(f"已跳过指向游戏目录之外的目录: {child}")
                     continue
             except OSError as exc:

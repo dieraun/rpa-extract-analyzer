@@ -1,4 +1,4 @@
-# RPA Loader Analyzer 2.0.0
+# RPA Loader Analyzer 3.0.0
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -8,6 +8,14 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 [Full English README](README.en.md) · [完整中文说明](README.zh-CN.md)
 
 ![RPA Loader Analyzer GUI](docs/gui.png)
+
+## v3.0.0 Highlights
+
+- Safer AST scope analysis, exact raw-pickle index sizing, and faster candidate scoring
+  and XOR rule application.
+- Junction-aware scanning, strict PATH-only FFmpeg/ffprobe lookup, hardware-encoder
+  fallback when no valid output is produced, and durable atomic writes.
+- GUI media output boundary enforcement plus expanded Windows regression tests.
 
 ## Highlights
 
@@ -28,7 +36,7 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 ## Download
 
 - [dist/RpaLoaderAnalyzer.exe](dist/RpaLoaderAnalyzer.exe) — Windows 10/11 x64
-- Source: `main` branch; version `v2.0.0`
+- Source: `main` branch; version `v3.0.0`
 
 ## Quick Start
 

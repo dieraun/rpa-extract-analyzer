@@ -40,7 +40,7 @@ RPA-3.0 0000000000000022 DEADBEEF
 
 ## 2. 索引
 
-`index_offset` 开始是 zlib 压缩的 pickle。解压后的顶层通常是：
+`index_offset` 开始通常是 zlib 压缩的 pickle，也兼容未压缩的原始 pickle 索引。解压后的顶层通常是：
 
 ```python
 {
@@ -74,7 +74,8 @@ real_length = raw_length ^ size_key
 
 - 头部 key 为诱饵，使用 AST 规则中的 offset/size key；
 - offset 与 size 使用不同 key；
-- 压缩索引本身被 XOR（显式 `index` 规则或 header key 回退）。
+- 压缩索引本身被 XOR（显式 `index` 规则或 header key 回退）；
+- 未压缩的原始 pickle 索引，包括整体被 XOR 后仍为原始 pickle 的索引。此时索引长度按 STOP 操作码精确计算，索引后的资源数据不计入索引区域。
 
 候选 key 的评分要求**全部**分段满足：
 

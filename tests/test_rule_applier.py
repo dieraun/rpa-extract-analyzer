@@ -150,5 +150,14 @@ class RuleSetTests(unittest.TestCase):
         json.dumps(rules.to_dict())
 
 
+
+    def test_apply_bytes_matches_reference_for_multi_byte_key(self) -> None:
+        for key in (b"\x12\x34\x56", b"\x00", b"\xff\x01\x02\x03\x04"):
+            rule = XorRule(key=key)
+            data = bytes(range(256)) * 3 + b"tail"
+            expected = bytes(byte ^ key[i % len(key)] for i, byte in enumerate(data))
+            self.assertEqual(rule.apply_bytes(data), expected)
+            self.assertEqual(rule.apply_bytes(b""), b"")
+
 if __name__ == "__main__":
     unittest.main()

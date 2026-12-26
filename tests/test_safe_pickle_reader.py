@@ -12,6 +12,7 @@ from src.rpa_core.safe_pickle_reader import (
     SafePickleError,
     UnsafePickleError,
     safe_pickle_loads,
+    safe_pickle_loads_with_size,
 )
 
 
@@ -115,6 +116,12 @@ class SafePickleReaderTests(unittest.TestCase):
         parsed = safe_pickle_loads(pickle.dumps(payload, protocol=4))
         self.assertEqual(parsed, payload)
         self.assertIs(parsed[0], parsed[1])
+
+    def test_reports_exact_consumed_size_before_trailing_data(self) -> None:
+        payload = pickle.dumps({"a": [(1, 2, b"")]}, protocol=2)
+        parsed, consumed = safe_pickle_loads_with_size(payload + b"TRAILING-DATA")
+        self.assertEqual(parsed, {"a": [(1, 2, b"")]})
+        self.assertEqual(consumed, len(payload))
 
     def test_safe_error_base_class(self) -> None:
         self.assertTrue(issubclass(UnsafePickleError, SafePickleError))

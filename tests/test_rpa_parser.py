@@ -7,6 +7,7 @@ import pickle
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 from pathlib import Path
 
 from src.rpa_core.rpa_parser import (
@@ -257,6 +258,14 @@ class RpaParserTests(unittest.TestCase):
         with self.assertRaises(RpaFormatError):
             parse_archive(path)
 
+    def test_plain_index_does_not_run_xor_transform(self) -> None:
+        path = build_rpa(self.root / "game.rpa")
+        with mock.patch.object(
+            XorRule, "apply_bytes", side_effect=AssertionError("XOR should be lazy")
+        ):
+            archive = parse_archive(path)
+        self.assertEqual(archive.read_entry("images/background.png"), b"PREFIX!!PNGDATA")
+
     def test_index_xor_with_header_key_is_supported(self) -> None:
         # Build normally, then XOR the compressed index bytes in place.  The
         # header key is reused as the index transform fallback.
@@ -270,6 +279,78 @@ class RpaParserTests(unittest.TestCase):
         path.write_bytes(bytes(raw))
         archive2 = parse_archive(path)
         self.assertEqual(archive2.read_entry("images/background.png"), b"PREFIX!!PNGDATA")
+
+    def test_xor_compressed_and_raw_pickle_indexes(self) -> None:
+        # XORed raw pickle index (RPA-1 style payload with an RPA-3 header).
+        header_len = len(f"RPA-3.0 {0:016X} {STATIC_KEY:08X}\n".encode("ascii"))
+        payload = b""
+        data_start = header_len
+        data = b"RAWDATA"
+        for _ in range(10):
+            index = {
+                "data/file.bin": [
+                    (data_start ^ STATIC_KEY, len(data) ^ STATIC_KEY, b"")
+                ]
+            }
+            raw_pickle = pickle.dumps(index, protocol=2)
+            key_bytes = STATIC_KEY.to_bytes(4, "big")
+            payload = bytes(
+                byte ^ key_bytes[position % 4]
+                for position, byte in enumerate(raw_pickle)
+            )
+            new_start = header_len + len(payload)
+            if new_start == data_start:
+                break
+            data_start = new_start
+        else:
+            self.fail("fixture offsets did not converge")
+        path = self.root / "raw-xor.rpa"
+        header = f"RPA-3.0 {header_len:016X} {STATIC_KEY:08X}\n".encode("ascii")
+        with path.open("wb") as handle:
+            handle.write(header)
+            handle.write(payload)
+            self.assertEqual(handle.tell(), data_start)
+            handle.write(data)
+        archive = parse_archive(path)
+        self.assertIn("header-key", archive.selection)
+        self.assertTrue(any("raw-pickle" in item for item in archive.warnings))
+        self.assertEqual(archive.read_entry("data/file.bin"), data)
+
+    def test_candidate_scoring_avoids_materializing_parts(self) -> None:
+        from src.rpa_core import rpa_parser
+
+        raw_entries = [
+            ("data/file.bin", [(100 ^ 0x1234, 10 ^ 0x1234, b"")])
+        ]
+        candidates = rpa_parser._build_key_candidates(
+            0x1234,
+            RuleSet(
+                [
+                    XorRule(key=0x9999, target="offset", rule_id="xor-0001"),
+                    XorRule(key=0x8888, target="size", rule_id="xor-0002"),
+                ]
+            ),
+        )
+        common = {
+            "file_size": 1000,
+            "header_size": 20,
+            "index_offset": 20,
+            "index_end": 50,
+            "header_has_key": True,
+        }
+        best = None
+        for candidate in candidates:
+            score, decoded = rpa_parser._score_candidate(raw_entries, candidate, **common)
+            self.assertEqual(decoded, [])
+            if best is None or score > best[0]:
+                best = (score, candidate)
+        self.assertIsNotNone(best)
+        _, materialized = rpa_parser._decode_best_candidate(
+            raw_entries, best[1], **common
+        )
+        self.assertEqual(len(materialized), 1)
+        self.assertEqual(materialized[0][1][0].offset, 100)
+        self.assertEqual(materialized[0][1][0].length, 10)
 
     def test_to_dict_is_json_ready(self) -> None:
         import json

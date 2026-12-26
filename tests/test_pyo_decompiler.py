@@ -134,6 +134,26 @@ class DecompileFlowTests(unittest.TestCase):
         self.assertEqual(result.status, "unsupported")
         self.assertIn("magic", result.message)
 
+    def test_oversized_bytecode_is_rejected_before_decompile(self) -> None:
+        big = self.root / "big.pyo"
+        with big.open("wb") as handle:
+            handle.write(PY27_MAGIC + b"\x00\x00\x00\x00")
+            handle.seek(module.MAX_BYTECODE_BYTES)
+            handle.write(b"x")
+        with mock.patch.object(module, "_decompile_file", side_effect=AssertionError("should not run")):
+            result = decompile_pyo(big)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("上限", result.message)
+
+    def test_save_source_value_error_is_structured(self) -> None:
+        source = "key = 0x1234\n"
+        with mock.patch.object(module, "_decompile_file", self._fake_decompile(source)):
+            result = decompile_pyo(
+                self.pyo, output_dir=self.root / "output", output_name="../bad.py"
+            )
+        self.assertEqual(result.status, "failed")
+        self.assertIn("写入输出失败", result.message)
+
     def test_output_is_written_and_not_overwritten(self) -> None:
         source = "key = 0x1234\n"
         out_dir = self.root / "output"

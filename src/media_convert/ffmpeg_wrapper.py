@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -188,16 +189,101 @@ def _decode_output(value: bytes | str | None) -> str:
     return value
 
 
+def _safe_path_without_cwd() -> str:
+    """Return absolute PATH entries, excluding the current directory.
+
+    Relative entries and entries resolving to the current directory are
+    dropped, so a planted ``ffmpeg.exe`` next to the user's files is never
+    considered.  The lookup itself is done by :func:`_find_executable`
+    because ``shutil.which()`` may still consult the current directory on
+    Windows even when an explicit ``path`` argument is supplied.
+    """
+
+    try:
+        cwd = os.path.normcase(os.path.realpath(os.getcwd()))
+    except OSError:
+        cwd = ""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for raw_entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = raw_entry.strip().strip('"').strip()
+        if not entry or not os.path.isabs(entry):
+            continue
+        try:
+            resolved = os.path.normcase(os.path.realpath(entry))
+        except OSError:
+            continue
+        if not cwd or resolved == cwd or resolved in seen:
+            continue
+        seen.add(resolved)
+        entries.append(entry)
+    return os.pathsep.join(entries)
+
+
+def _find_executable(raw_name: str, search_path: str) -> str | None:
+    """Search *search_path* explicitly, never the current directory.
+
+    ``shutil.which()`` on Windows may implicitly prepend the current directory
+    even when an explicit ``path`` argument is supplied, so the lookup is
+    performed here over the already-sanitised absolute directories only.
+    """
+
+    directories = [entry for entry in search_path.split(os.pathsep) if entry]
+    if not directories:
+        return None
+    if os.name == "nt":
+        pathext = os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC"
+        extensions = [ext.rstrip(".") for ext in pathext.split(os.pathsep) if ext]
+        filenames = [raw_name + ext for ext in extensions]
+        if any(raw_name.upper().endswith(ext.upper()) for ext in extensions):
+            filenames.insert(0, raw_name)
+    else:
+        filenames = [raw_name]
+    mode = os.F_OK | os.X_OK
+    for directory in directories:
+        for filename in filenames:
+            candidate = os.path.join(directory, filename)
+            try:
+                if os.path.isfile(candidate) and os.access(candidate, mode):
+                    return candidate
+            except OSError:
+                continue
+    return None
+
+
 def _resolve_binary(name: str) -> str:
-    candidate = Path(name)
-    if candidate.is_file():
-        return str(candidate)
-    found = shutil.which(name)
+    raw_name = str(name).strip()
+    if not raw_name:
+        raise MediaError("FFmpeg/ffprobe 可执行文件名不能为空")
+    candidate = Path(raw_name).expanduser()
+    has_separator = os.sep in raw_name or (
+        os.altsep is not None and os.altsep in raw_name
+    )
+    if candidate.is_absolute() or candidate.drive or has_separator:
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            pass
+        raise MediaError(
+            f"未找到 {raw_name}；请检查传入的可执行文件路径"
+        )
+    # A bare name is looked up on PATH only.  Resolving it against the current
+    # working directory first could execute a same-named binary planted next
+    # to the user's files.
+    found = _find_executable(raw_name, _safe_path_without_cwd())
     if not found:
         raise MediaError(
-            f"未找到 {name}；请先安装 FFmpeg 并确保它在 PATH 中，或显式传入路径"
+            f"未找到 {raw_name}；请先安装 FFmpeg 并确保它在 PATH 中，或显式传入路径"
         )
     return found
+
+
+def _has_output(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _windows_creationflags() -> int:
@@ -299,8 +385,8 @@ def probe_media(
         if not isinstance(item, dict):
             continue
         if item.get("codec_type") == "video" and video_stream is None:
-            disposition = item.get("disposition") or {}
-            if not disposition.get("attached_pic"):
+            disposition = item.get("disposition")
+            if not isinstance(disposition, dict) or not disposition.get("attached_pic"):
                 video_stream = item
         elif item.get("codec_type") == "audio" and audio_stream is None:
             audio_stream = item
@@ -312,6 +398,8 @@ def probe_media(
             else None
         )
     except (TypeError, ValueError):
+        duration = None
+    if duration is not None and (not math.isfinite(duration) or duration < 0):
         duration = None
     width = height = None
     pix_fmt = ""
@@ -625,11 +713,7 @@ def convert_webm(
             _cleanup(temporary)
             raise
         copy_error = _decode_output(getattr(completed, "stderr", None))
-        if (
-            getattr(completed, "returncode", 1) == 0
-            and temporary.is_file()
-            and temporary.stat().st_size > 0
-        ):
+        if getattr(completed, "returncode", 1) == 0 and _has_output(temporary):
             try:
                 if destination_resolved.exists() and not options.overwrite:
                     raise MediaError("输出文件在转换期间出现，未覆盖")
@@ -665,10 +749,13 @@ def convert_webm(
         raise
     stderr = _decode_output(getattr(completed, "stderr", None))
 
-    if getattr(completed, "returncode", 1) != 0 and hardware != "cpu":
+    if hardware != "cpu" and (
+        getattr(completed, "returncode", 1) != 0 or not _has_output(temporary)
+    ):
         _cleanup(temporary)
+        reason = _tail(stderr) or "FFmpeg 报告成功但未生成有效输出"
         result.attempts.append(
-            f"硬件编码失败({hardware})，自动回退 CPU: {_tail(stderr) or '未知错误'}"
+            f"硬件编码失败({hardware})，自动回退 CPU: {reason}"
         )
         cpu_command = _transcode_command(
             ffmpeg, source_resolved, temporary, info, options, "cpu"
@@ -686,7 +773,7 @@ def convert_webm(
     if getattr(completed, "returncode", 1) != 0:
         _cleanup(temporary)
         raise MediaError(f"重编码失败: {_tail(stderr) or '未知错误'}")
-    if not temporary.is_file() or temporary.stat().st_size == 0:
+    if not _has_output(temporary):
         _cleanup(temporary)
         raise MediaError("FFmpeg 报告成功但没有生成有效输出文件")
     try:

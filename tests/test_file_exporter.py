@@ -83,6 +83,15 @@ class FileExporterTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             FileExporter(self.archive, self.game / "exported")
 
+    def test_verified_parent_skips_repeated_directory_creation(self) -> None:
+        from unittest import mock
+
+        exporter = FileExporter(self.archive, self.out)
+        target = exporter.output_dir / "images" / "pic.bin"
+        exporter._verified_dirs.add(target.parent)
+        with mock.patch.object(Path, "mkdir", side_effect=AssertionError("cached")):
+            self.assertEqual(exporter._ensure_parent(target), target.parent)
+
     def test_progress_callback_reports_each_entry(self) -> None:
         seen: list[tuple[int, int, str]] = []
         result = export_archive(

@@ -14,6 +14,7 @@ from unittest import mock
 from src.media_convert.ffmpeg_wrapper import (
     FfmpegOptions,
     MediaError,
+    _resolve_binary,
     convert_webm,
     is_webm,
     probe_media,
@@ -38,7 +39,7 @@ PROBE_JSON = json.dumps(
 GPU_ENCODERS = " V..... h264_nvenc\n V..... h264_qsv\n V..... h264_amf\n"
 
 
-def _which(name: str) -> str:
+def _which(name: str, path: str | None = None) -> str:
     return f"/fake/{name}"
 
 
@@ -122,7 +123,7 @@ class MediaConversionTests(unittest.TestCase):
     def _run(self, runner: FakeRunner, *, options: FfmpegOptions | None = None):
         options = options or FfmpegOptions(hardware="cpu")
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             return convert_webm(
                 self.input, self.output, options=options, runner=runner
@@ -131,7 +132,7 @@ class MediaConversionTests(unittest.TestCase):
     def test_probe_media_parses_streams_and_bit_depth(self) -> None:
         runner = FakeRunner()
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             info = probe_media(
                 self.input, options=FfmpegOptions(hardware="cpu"), runner=runner
@@ -148,7 +149,7 @@ class MediaConversionTests(unittest.TestCase):
     def test_probe_failure_is_friendly(self) -> None:
         runner = FakeRunner(probe_returncode=1)
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             with self.assertRaises(MediaError):
                 probe_media(self.input, runner=runner)
@@ -279,7 +280,7 @@ class MediaConversionTests(unittest.TestCase):
         )
         runner = FakeRunner(probe_json=mp4_probe)
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             with self.assertRaises(MediaError):
                 convert_webm(
@@ -293,7 +294,7 @@ class MediaConversionTests(unittest.TestCase):
         self.output.write_bytes(b"OLD")
         runner = FakeRunner()
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             with self.assertRaises(MediaError):
                 convert_webm(
@@ -339,7 +340,7 @@ class MediaConversionTests(unittest.TestCase):
         weird.write_bytes(b"WEBM")
         runner = FakeRunner()
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             result = convert_webm(
                 weird,
@@ -368,9 +369,86 @@ class MediaConversionTests(unittest.TestCase):
         self.assertEqual(FfmpegOptions(hardware="qsv").hardware_key, "intel")
         self.assertEqual(FfmpegOptions(hardware="none").hardware_key, "cpu")
 
+    def test_bare_binary_name_does_not_use_current_directory(self) -> None:
+        import os
+
+        planted = self.root / "ffmpeg"
+        planted.write_bytes(b"#!/bin/sh\n")
+        previous = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with mock.patch(
+                "src.media_convert.ffmpeg_wrapper._find_executable",
+                return_value="/fake/ffmpeg",
+            ):
+                self.assertEqual(_resolve_binary("ffmpeg"), "/fake/ffmpeg")
+        finally:
+            os.chdir(previous)
+
+    def test_bare_binary_lookup_ignores_planted_executable_in_cwd(self) -> None:
+        import os
+
+        executable = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+        safe_dir = self.root / "safe-bin"
+        safe_dir.mkdir()
+        legitimate = safe_dir / executable
+        legitimate.write_bytes(b"legitimate-placeholder")
+        legitimate.chmod(0o755)
+
+        planted_dir = self.root / "working"
+        planted_dir.mkdir()
+        planted = planted_dir / executable
+        planted.write_bytes(b"planted-placeholder")
+        planted.chmod(0o755)
+
+        empty_dir = self.root / "empty-bin"
+        empty_dir.mkdir()
+        previous = os.getcwd()
+        try:
+            os.chdir(planted_dir)
+            with mock.patch.dict(os.environ, {"PATH": str(safe_dir)}):
+                resolved = _resolve_binary("ffmpeg")
+            self.assertEqual(Path(resolved).resolve(), legitimate.resolve())
+            self.assertNotEqual(Path(resolved).resolve(), planted.resolve())
+
+            with mock.patch.dict(os.environ, {"PATH": str(empty_dir)}):
+                with self.assertRaises(MediaError):
+                    _resolve_binary("ffmpeg")
+        finally:
+            os.chdir(previous)
+
+    def test_probe_ignores_non_finite_duration(self) -> None:
+        probe = json.loads(PROBE_JSON)
+        probe["format"]["duration"] = "NaN"
+        runner = FakeRunner(probe_json=json.dumps(probe))
+        with mock.patch(
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
+        ):
+            info = probe_media(
+                self.input,
+                options=FfmpegOptions(hardware="cpu"),
+                runner=runner,
+            )
+        self.assertIsNone(info.duration)
+
+    def test_gpu_success_without_output_falls_back_to_cpu(self) -> None:
+        class NoGpuOutputRunner(FakeRunner):
+            def __call__(self, command, **kwargs):
+                if "h264_nvenc" in command:
+                    self.calls.append((list(command), kwargs))
+                    return SimpleNamespace(returncode=0, stdout="", stderr="")
+                return super().__call__(command, **kwargs)
+
+        runner = NoGpuOutputRunner()
+        result = self._run(runner, options=FfmpegOptions(hardware="nvidia"))
+        self.assertTrue(result.success)
+        self.assertEqual(result.hardware, "cpu")
+        self.assertEqual(len(result.commands), 2)
+        self.assertTrue(any("未生成有效输出" in item for item in result.attempts))
+
     def test_is_webm_extension_and_format(self) -> None:
         with mock.patch(
-            "src.media_convert.ffmpeg_wrapper.shutil.which", side_effect=_which
+            "src.media_convert.ffmpeg_wrapper._find_executable", side_effect=_which
         ):
             info = probe_media(
                 self.input,

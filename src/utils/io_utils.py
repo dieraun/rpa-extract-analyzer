@@ -1,8 +1,8 @@
 """Atomic text/JSON writes and path-containment checks.
 
-Writers create the temporary file in the destination directory and replace the
-target only after the complete payload has been flushed, so a failed write does
-not leave a truncated report or settings file.
+Writers create the temporary file in the destination directory, flush and
+fsync the payload, then replace the target, so a failed write or power loss
+does not leave a truncated report or settings file.
 """
 
 from __future__ import annotations
@@ -47,6 +47,13 @@ def atomic_write_text(
     try:
         with temporary.open("w", encoding=encoding, newline=newline) as handle:
             handle.write(text)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                # Some virtual/network filesystems do not support fsync; the
+                # atomic replace still protects against partial writes there.
+                pass
         if not overwrite and target.exists():
             raise FileExistsError(f"输出文件已存在: {target}")
         os.replace(temporary, target)

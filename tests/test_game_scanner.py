@@ -95,6 +95,60 @@ class GameScannerTests(unittest.TestCase):
             except OSError:
                 pass
 
+    def test_junction_directory_is_not_traversed(self) -> None:
+        from unittest import mock
+
+        junction = self.root / "game" / "junction"
+        junction.mkdir()
+        (junction / "hidden.rpa").write_bytes(b"hidden")
+        real_isjunction = getattr(os.path, "isjunction", None)
+        with mock.patch.object(
+            os.path,
+            "isjunction",
+            # Windows short (8.3) temp paths differ from the resolved walk
+            # paths, so compare canonical paths instead of raw strings.
+            side_effect=lambda path: Path(path).resolve() == junction.resolve(),
+            create=True,
+        ) as isjunction:
+            layout = scan_game(self.root)
+            self.assertTrue(isjunction.called or real_isjunction is None)
+        self.assertEqual(
+            [path.name for path in layout.archives],
+            ["archive.rpa", "SECOND.RPA"],
+        )
+        self.assertTrue(any("目录链接" in warning for warning in layout.warnings))
+
+    def test_real_windows_junction_is_not_traversed(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows junction semantics are Windows-only")
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as outside_tmp:
+            outside = Path(outside_tmp) / "outside"
+            outside.mkdir()
+            (outside / "secret.rpa").write_bytes(b"secret")
+            link = self.root / "game" / "junction-link"
+            created = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True,
+                check=False,
+            )
+            if created.returncode != 0:
+                self.skipTest("cannot create a junction on this filesystem")
+            try:
+                self.assertTrue(os.path.isjunction(link))
+                layout = scan_game(self.root)
+                self.assertEqual(
+                    [path.name for path in layout.archives],
+                    ["archive.rpa", "SECOND.RPA"],
+                )
+                self.assertTrue(any("目录链接" in warning for warning in layout.warnings))
+            finally:
+                try:
+                    link.rmdir()
+                except OSError:
+                    pass
+
     def test_max_entries_truncates(self) -> None:
         for index in range(5):
             (self.root / "game" / f"extra-{index}.rpa").write_bytes(b"x")

@@ -29,6 +29,7 @@ from .safe_pickle_reader import (
     SafePickleError,
     UnsafePickleError,
     safe_pickle_loads,
+    safe_pickle_loads_with_size,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,23 @@ class RpaSecurityError(RpaError):
 
 class RpaReadError(RpaError):
     """Raised when archive data cannot be read safely."""
+
+
+_RAW_PICKLE_START = (
+    b"\x80",
+    b"(",
+    b"}",
+    b"]",
+    b"c",
+    b"I",
+    b"N",
+    b"S",
+    b"U",
+    b"V",
+    b"X",
+    b"K",
+    b"J",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -434,16 +452,21 @@ def _load_index(
         max_input_bytes=limits.max_index_bytes,
         max_total_bytes=limits.max_index_bytes,
     )
-    transforms: list[tuple[str, bytes]] = [("plain", blob)]
-    for label, key in _index_xor_candidates(rules, header_key):
-        try:
-            transformed = XorRule(key=key).apply_bytes(blob)
-        except RuleError as exc:
-            attempts.append(f"{label}: {exc}")
-            continue
-        transforms.append((f"xor-index:{label}", transformed))
+    def payload_candidates() -> Iterator[tuple[str, bytes]]:
+        # Lazy on purpose: normal archives succeed on the plain payload and
+        # must not pay a full XOR pass (or hold a second copy of the index)
+        # for every candidate key.  Each transformed copy is released before
+        # the next candidate is built.
+        yield "plain", blob
+        for label, key in _index_xor_candidates(rules, header_key):
+            try:
+                transformed = XorRule(key=key).apply_bytes(blob)
+            except RuleError as exc:
+                attempts.append(f"{label}: {exc}")
+                continue
+            yield f"xor-index:{label}", transformed
 
-    for label, payload in transforms:
+    for label, payload in payload_candidates():
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
                 decompressed, consumed = _zlib_decompress_limited(
@@ -465,20 +488,25 @@ def _load_index(
                 continue
             return index, label, consumed
 
-    # RPA-1.0-style uncompressed index fallback; only attempt it when the
-    # bytes actually look like a pickle, never when they look like zlib (a
-    # compressed stream can begin with a byte that happens to be an opcode).
-    if blob[:1] in (b"\x80", b"(", b"}", b"]", b"c", b"I", b"N", b"S", b"U", b"V", b"X", b"K", b"J"):
-        try:
-            index = safe_pickle_loads(blob, limits=pickle_limits)
-        except UnsafePickleError as exc:
-            raise RpaSecurityError(f"索引 pickle 被安全策略拒绝: {exc}") from exc
-        except PickleLimitError as exc:
-            raise RpaSecurityError(f"索引 pickle 超过资源上限: {exc}") from exc
-        except SafePickleError as exc:
-            attempts.append(f"raw-pickle: {exc}")
-        else:
-            return index, "raw-pickle", len(blob)
+        # RPA-1.0-style uncompressed index fallback for this payload, so an
+        # uncompressed index also works when the archive bytes were XORed.
+        # Only attempt it when the bytes actually look like a pickle, never
+        # when they look like zlib (a compressed stream can begin with a byte
+        # that happens to be an opcode).
+        if payload[:1] in _RAW_PICKLE_START:
+            try:
+                index, consumed = safe_pickle_loads_with_size(
+                    payload, limits=pickle_limits
+                )
+            except UnsafePickleError as exc:
+                raise RpaSecurityError(f"索引 pickle 被安全策略拒绝: {exc}") from exc
+            except PickleLimitError as exc:
+                raise RpaSecurityError(f"索引 pickle 超过资源上限: {exc}") from exc
+            except SafePickleError as exc:
+                attempts.append(f"{label}/raw-pickle: {exc}")
+            else:
+                transform = "raw-pickle" if label == "plain" else f"{label}/raw-pickle"
+                return index, transform, consumed
 
     details = "；".join(attempts[-6:]) if attempts else "未知原因"
     raise RpaFormatError(f"无法解压或安全解析 RPA 索引: {details}")
@@ -619,12 +647,22 @@ def _key_identity(key: int | bytes | None) -> tuple[str, Any]:
     return ("int", key)
 
 
-def _apply_key(raw: int, key: int | bytes | None) -> int:
+def _key_mask(key: int | bytes | None) -> int:
+    """Convert a rule key to the integer mask applied to offset/size fields."""
+
     if key is None:
-        return raw
+        return 0
     if isinstance(key, bytes):
-        return raw ^ int.from_bytes(key, "big")
-    return raw ^ key
+        return int.from_bytes(key, "big")
+    return key
+
+
+def _apply_key(raw: int, key: int | bytes | None) -> int:
+    return raw ^ _key_mask(key)
+
+
+Score = tuple[int, int, int, int]
+DecodedEntry = tuple[str, tuple[RpaPart, ...]]
 
 
 def _score_candidate(
@@ -636,19 +674,29 @@ def _score_candidate(
     index_offset: int,
     index_end: int,
     header_has_key: bool,
-) -> tuple[tuple[int, int, int, int], list[tuple[str, tuple[RpaPart, ...]]]]:
+    materialize: bool = False,
+) -> tuple[Score, list[DecodedEntry]]:
+    """Score one key candidate and optionally build its decoded entries.
+
+    Candidate selection only needs the counters, so RpaPart objects and the
+    decoded entry lists are built for the winning candidate only.  This keeps
+    large indices with many rule candidates from allocating millions of
+    short-lived objects.
+    """
+
+    offset_mask = _key_mask(candidate.offset_key)
+    size_mask = _key_mask(candidate.size_key)
     valid = 0
     after_index = 0
-    before_index = 0
     overlap = 0
     total = 0
-    decoded_entries: list[tuple[str, tuple[RpaPart, ...]]] = []
+    decoded_entries: list[DecodedEntry] = []
     for name, parts in raw_entries:
-        decoded_parts: list[RpaPart] = []
+        decoded_parts: list[RpaPart] | None = [] if materialize else None
         for raw_offset, raw_length, prefix in parts:
             total += 1
-            offset = _apply_key(raw_offset, candidate.offset_key)
-            length = _apply_key(raw_length, candidate.size_key)
+            offset = raw_offset ^ offset_mask
+            length = raw_length ^ size_mask
             disk_length = length - len(prefix)
             if (
                 offset < header_size
@@ -663,18 +711,17 @@ def _score_candidate(
             valid += 1
             if offset >= index_end:
                 after_index += 1
-            elif offset + disk_length <= index_offset:
-                before_index += 1
-            decoded_parts.append(
-                RpaPart(
-                    offset=offset,
-                    length=length,
-                    prefix=prefix,
-                    raw_offset=raw_offset,
-                    raw_length=raw_length,
+            if decoded_parts is not None:
+                decoded_parts.append(
+                    RpaPart(
+                        offset=offset,
+                        length=length,
+                        prefix=prefix,
+                        raw_offset=raw_offset,
+                        raw_length=raw_length,
+                    )
                 )
-            )
-        if len(decoded_parts) == len(parts):
+        if decoded_parts is not None and len(decoded_parts) == len(parts):
             decoded_entries.append((name, tuple(decoded_parts)))
     if not header_has_key and candidate.offset_key is None and candidate.size_key is None:
         native_bonus = 1
@@ -682,6 +729,30 @@ def _score_candidate(
         native_bonus = 0
     score = (valid, after_index, -overlap, native_bonus - candidate.priority)
     return score, decoded_entries
+
+
+def _decode_best_candidate(
+    raw_entries: list[tuple[str, list[tuple[int, int, bytes]]]],
+    candidate: _KeyCandidate,
+    *,
+    file_size: int,
+    header_size: int,
+    index_offset: int,
+    index_end: int,
+    header_has_key: bool,
+) -> tuple[Score, list[DecodedEntry]]:
+    """Materialise the decoded entries for an already selected candidate."""
+
+    return _score_candidate(
+        raw_entries,
+        candidate,
+        file_size=file_size,
+        header_size=header_size,
+        index_offset=index_offset,
+        index_end=index_end,
+        header_has_key=header_has_key,
+        materialize=True,
+    )
 
 
 def parse_archive(
@@ -748,21 +819,18 @@ def parse_archive(
     index_end = min(file_size, header.index_offset + consumed)
 
     candidates = _build_key_candidates(header.key, rules)
-    best: tuple[tuple[int, int, int, int], _KeyCandidate, list[tuple[str, tuple[RpaPart, ...]]]] | None = None
-    best_valid = -1
+    best: tuple[Score, _KeyCandidate] | None = None
+    common = {
+        "file_size": file_size,
+        "header_size": header.raw_size,
+        "index_offset": header.index_offset,
+        "index_end": index_end,
+        "header_has_key": header.key is not None,
+    }
     for candidate in candidates:
-        score, decoded_entries = _score_candidate(
-            raw_entries,
-            candidate,
-            file_size=file_size,
-            header_size=header.raw_size,
-            index_offset=header.index_offset,
-            index_end=index_end,
-            header_has_key=header.key is not None,
-        )
+        score, _ = _score_candidate(raw_entries, candidate, **common)
         if best is None or score > best[0]:
-            best = (score, candidate, decoded_entries)
-        best_valid = max(best_valid, score[0])
+            best = (score, candidate)
 
     total_parts = sum(len(parts) for _name, parts in raw_entries)
     if best is None or best[0][0] != total_parts:
@@ -774,7 +842,8 @@ def parse_archive(
             f"{sample}。可先用 analyze 提取规则，再通过 --rules 传入。"
         )
 
-    score, selected, decoded_entries = best
+    _, selected = best
+    _, decoded_entries = _decode_best_candidate(raw_entries, selected, **common)
     entries = tuple(RpaEntry(name=name, parts=parts) for name, parts in decoded_entries)
     if len(entries) != len(raw_entries):
         raise RpaFormatError("内部错误：部分索引条目未能解码")

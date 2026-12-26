@@ -68,10 +68,11 @@ class ScopeInfo:
     line: int
     parent: "ScopeInfo | None" = None
     assignments: dict[str, list[Assignment]] = field(default_factory=dict)
+    kind: str = "module"
 
 
 def _module_scope() -> ScopeInfo:
-    return ScopeInfo(key=(), name="<module>", line=0)
+    return ScopeInfo(key=(), name="<module>", line=0, kind="module")
 
 
 class _ScopeCollector(ast.NodeVisitor):
@@ -93,11 +94,13 @@ class _ScopeCollector(ast.NodeVisitor):
         finally:
             self._stack.pop()
 
-    def _push_scope(self, name: str, line: int) -> ScopeInfo:
+    def _push_scope(self, name: str, line: int, kind: str) -> ScopeInfo:
         key = tuple(
             list(self.current.key) + [(name, line)]
         )
-        scope = ScopeInfo(key=key, name=name, line=line, parent=self.current)
+        scope = ScopeInfo(
+            key=key, name=name, line=line, parent=self.current, kind=kind
+        )
         self.scopes[key] = scope
         self.current = scope
         return scope
@@ -115,7 +118,8 @@ class _ScopeCollector(ast.NodeVisitor):
             ]:
                 self.visit(default)
             previous = self.current
-            self._push_scope(node.name, node.lineno)
+            scope = self._push_scope(node.name, node.lineno, "function")
+            self._record_parameters(scope, node.args, node)
             try:
                 for statement in node.body:
                     self.visit(statement)
@@ -130,14 +134,39 @@ class _ScopeCollector(ast.NodeVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._stack.append(node)
         try:
+            # Defaults are evaluated in the enclosing scope.
+            for default in list(node.args.defaults) + [
+                item for item in node.args.kw_defaults if item is not None
+            ]:
+                self.visit(default)
             previous = self.current
-            self._push_scope("<lambda>", node.lineno)
+            scope = self._push_scope("<lambda>", node.lineno, "lambda")
+            self._record_parameters(scope, node.args, node)
             try:
                 self.visit(node.body)
             finally:
                 self._pop_scope(previous)
         finally:
             self._stack.pop()
+
+    def _record_parameters(
+        self, scope: ScopeInfo, arguments: ast.arguments, node: ast.AST
+    ) -> None:
+        """Shadow outer constants with unknown parameter values."""
+
+        positional = list(getattr(arguments, "posonlyargs", ())) + list(arguments.args)
+        names = [item.arg for item in positional]
+        if arguments.vararg is not None:
+            names.append(arguments.vararg.arg)
+        names.extend(item.arg for item in arguments.kwonlyargs)
+        if arguments.kwarg is not None:
+            names.append(arguments.kwarg.arg)
+        line = getattr(node, "lineno", 0)
+        col = getattr(node, "col_offset", 0)
+        for name in names:
+            scope.assignments.setdefault(name, []).append(
+                Assignment(name=name, value=None, line=line, col=col)
+            )
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._stack.append(node)
@@ -147,7 +176,7 @@ class _ScopeCollector(ast.NodeVisitor):
             for base in node.bases:
                 self.visit(base)
             previous = self.current
-            self._push_scope(node.name, node.lineno)
+            self._push_scope(node.name, node.lineno, "class")
             try:
                 for statement in node.body:
                     self.visit(statement)
@@ -155,6 +184,42 @@ class _ScopeCollector(ast.NodeVisitor):
                 self._pop_scope(previous)
         finally:
             self._stack.pop()
+
+    def visit_For(self, node: ast.For | ast.AsyncFor) -> None:
+        # Loop variables are local bindings with an unknown runtime value;
+        # record them so they shadow same-named outer constants.
+        self._record_target(node.target, None, node)
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            if item.optional_vars is not None:
+                self._record_target(item.optional_vars, None, node)
+        self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
+    visit_AsyncWith = visit_With
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.name:
+            self._record(node.name, None, node)
+        self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            bound = alias.asname or alias.name.split(".", 1)[0]
+            self._record(bound, None, node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        for alias in node.names:
+            if alias.name == "*":
+                continue
+            self._record(alias.asname or alias.name, None, node)
+
+    def visit_Delete(self, node: ast.Delete) -> None:
+        for target in node.targets:
+            self._record_target(target, None, node)
+        self.generic_visit(node)
 
     def _record(self, name: str, value: ast.AST | None, node: ast.AST, *, augmented: bool = False) -> None:
         if not name:
@@ -408,6 +473,9 @@ class ConstantResolver:
             if isinstance(value, bool):
                 value = int(value)
             if isinstance(value, int):
+                if len(values) == 2:
+                    # Python raises TypeError for int(integer, base).
+                    return None
                 if not _small_int(value):
                     return None
                 return Resolution(value, tuple(sources) + ("call:int",), ambiguous)
@@ -484,7 +552,18 @@ class ConstantResolver:
         depth: int,
     ) -> Resolution | None:
         current: ScopeInfo | None = scope
+        child: ScopeInfo | None = None
         while current is not None:
+            # Python name lookup never consults an enclosing class namespace
+            # from inside a method, nested function, lambda or nested class
+            # body.  Only the class body's own direct lookup uses its dict.
+            if (
+                child is not None
+                and current.kind == "class"
+                and child.kind in {"function", "lambda", "class"}
+            ):
+                current = current.parent
+                continue
             candidates = current.assignments.get(name, [])
             if candidates:
                 before = [
@@ -492,6 +571,18 @@ class ConstantResolver:
                     for assignment in candidates
                     if (assignment.line, assignment.col) <= (at_line, 1 << 30)
                 ]
+                if not before and current.kind in {"function", "lambda"}:
+                    # The name is assigned somewhere in this function, so
+                    # Python treats every reference as a local variable.  A
+                    # read before the first assignment raises UnboundLocalError
+                    # instead of falling back to an outer constant.
+                    return None
+                if not before and current.kind == "class":
+                    # Class bodies do not have closure cells; a name read
+                    # before its class-level assignment resolves outside.
+                    child = current
+                    current = current.parent
+                    continue
                 chosen = before[-1] if before else candidates[0]
                 marker = (current.key, name, chosen.line, chosen.col)
                 if marker in seen:
@@ -534,6 +625,7 @@ class ConstantResolver:
                     (name,) + resolved.sources,
                     ambiguous,
                 )
+            child = current
             current = current.parent
         return None
 
@@ -803,17 +895,25 @@ def analyze_file(path: str, *, encoding: str = "utf-8") -> dict[str, Any]:
     from pathlib import Path
 
     source_path = Path(path)
-    try:
-        source = source_path.read_text(encoding=encoding)
-    except OSError as exc:
+
+    def read_failure(reason: str) -> dict[str, Any]:
         return {
             "schema": "rpa-loader-analyzer/rules-v1",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "source": str(source_path),
-            "parse": {"ok": False, "mode": "unknown", "warnings": [str(exc)]},
+            "parse": {"ok": False, "mode": "unknown", "warnings": [reason]},
             "rules": [],
             "findings": [],
-            "warnings": [f"无法读取源码: {exc}"],
+            "warnings": [f"无法读取源码: {reason}"],
             "stats": {"xor_nodes": 0, "rule_count": 0},
         }
+
+    try:
+        if source_path.stat().st_size > MAX_SOURCE_BYTES:
+            return read_failure(
+                f"源码超过 {MAX_SOURCE_BYTES // (1024 * 1024)} MiB 安全上限"
+            )
+        source = source_path.read_text(encoding=encoding)
+    except (OSError, UnicodeError) as exc:
+        return read_failure(str(exc))
     return analyze_source(source, str(source_path))

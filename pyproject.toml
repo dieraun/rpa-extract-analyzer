@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rpa-loader-analyzer"
-version = "2.0.0"
+version = "3.0.0"
 description = "Read-only Ren'Py loader.pyo and RPA archive research toolkit"
 readme = "README.md"
 requires-python = ">=3.10,<3.15"

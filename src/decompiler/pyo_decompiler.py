@@ -275,6 +275,27 @@ def decompile_pyo(
         )
 
     try:
+        bytecode_size = pyo_path.stat().st_size
+    except OSError as exc:
+        message = f"无法读取字节码文件大小: {exc}"
+        return DecompileResult(
+            path=pyo_path,
+            status="failed",
+            message=message,
+            header=header,
+            diagnostics=(message,),
+        )
+    if bytecode_size > MAX_BYTECODE_BYTES:
+        message = f"字节码文件超过 {MAX_BYTECODE_BYTES // (1024 * 1024)} MiB 上限"
+        return DecompileResult(
+            path=pyo_path,
+            status="failed",
+            message=message,
+            header=header,
+            diagnostics=(message,),
+        )
+
+    try:
         source, stderr_text = _collect_decompile_output(pyo_path)
         diagnostics.extend(_clean_diagnostics(stderr_text))
     except Exception as exc:  # noqa: BLE001 - return structured failure
@@ -321,7 +342,7 @@ def decompile_pyo(
                 result, output_dir, filename=output_name, overwrite=overwrite
             )
             result.message += f"；源码已写入 {result.source_path}"
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             result.status = "failed"
             result.message = f"反编译成功但写入输出失败: {exc}"
             diagnostics.append(str(exc))

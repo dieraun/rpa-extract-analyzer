@@ -1085,6 +1085,8 @@ class AnalyzerApp:
                 self._t("message.input_missing.title"), str(input_path)
             )
             return
+        if not self._ensure_outside_game(output_path, self._t("media.output")):
+            return
         options = FfmpegOptions(
             hardware=self.media_hardware.get(),
             overwrite=self.media_overwrite.get(),

@@ -145,6 +145,85 @@ class XorExtractionTests(unittest.TestCase):
         self.assertFalse(report["parse"]["ok"])
         self.assertIn("无法读取源码", report["warnings"][0])
 
+    def test_parameter_shadows_outer_constant(self) -> None:
+        source = (
+            "KEY = 0x1234\n"
+            "def load(raw_offset, KEY):\n"
+            "    return raw_offset ^ KEY\n"
+            "mask = lambda raw_data, KEY: raw_data ^ KEY\n"
+        )
+        report = analyze_source(source)
+        self.assertTrue(report["parse"]["ok"])
+        self.assertEqual(report["rules"], [])
+
+    def test_int_with_base_on_integer_is_not_folded(self) -> None:
+        source = "KEY = int(0x10, 16)\nvalue = raw_offset ^ KEY\n"
+        report = analyze_source(source)
+        self.assertTrue(report["parse"]["ok"])
+        self.assertEqual(report["rules"], [])
+
+    def test_analyze_file_non_utf8_returns_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.py"
+            path.write_bytes(b"\xff\xfe\x00\x01broken")
+            report = analyze_file(str(path))
+            self.assertFalse(report["parse"]["ok"])
+            self.assertIn("无法读取源码", report["warnings"][0])
+
+    def test_method_lookup_skips_class_namespace(self) -> None:
+        source = (
+            "KEY = 0x2222\n"
+            "class Loader:\n"
+            "    KEY = 0x1111\n"
+            "    def load(self, raw_offset):\n"
+            "        return raw_offset ^ KEY\n"
+        )
+        report = analyze_source(source)
+        self.assertEqual(report["rules"][0]["key_int"], 0x2222)
+
+    def test_class_only_constant_is_not_visible_in_method(self) -> None:
+        source = (
+            "class Loader:\n"
+            "    KEY = 0x1111\n"
+            "    def load(self, raw_offset):\n"
+            "        return raw_offset ^ KEY\n"
+        )
+        report = analyze_source(source)
+        self.assertEqual(report["rules"], [])
+
+    def test_class_body_reads_outer_constant_before_assignment(self) -> None:
+        source = (
+            "KEY = 0x2222\n"
+            "class Loader:\n"
+            "    value = raw_offset ^ KEY\n"
+            "    KEY = 0x1111\n"
+        )
+        report = analyze_source(source)
+        self.assertEqual(report["rules"][0]["key_int"], 0x2222)
+
+    def test_unbound_local_is_not_resolved_to_later_assignment(self) -> None:
+        source = (
+            "KEY = 0x2222\n"
+            "def load(raw_offset):\n"
+            "    value = raw_offset ^ KEY\n"
+            "    KEY = 0x1111\n"
+            "    return value\n"
+        )
+        report = analyze_source(source)
+        self.assertEqual(report["rules"], [])
+
+    def test_loop_and_import_bindings_shadow_outer_constant(self) -> None:
+        for binder in ("    for KEY in items:\n        pass\n", "    import KEY\n"):
+            with self.subTest(binder=binder):
+                source = (
+                    "KEY = 0x2222\n"
+                    "def load(raw_offset, items):\n"
+                    + binder
+                    + "    return raw_offset ^ KEY\n"
+                )
+                report = analyze_source(source)
+                self.assertEqual(report["rules"], [])
+
     def test_analyze_existing_loader_py(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "loader.py"

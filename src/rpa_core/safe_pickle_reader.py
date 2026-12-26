@@ -152,7 +152,8 @@ class _Reader:
                 )
             value = self.stack[0]
             self._validate_result(value)
-            raise _Stop(value)
+            end = position + 1 if isinstance(position, int) else len(self.data)
+            raise _Stop(value, end)
         elif name == "MARK":
             self.stack.append(_MARK)
         elif name == "GLOBAL":
@@ -464,9 +465,10 @@ class _Reader:
 class _Stop(Exception):
     """Internal control flow raised on STOP; never escapes the reader."""
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, end: int = 0) -> None:
         super().__init__()
         self.value = value
+        self.end = end
 
 
 def _is_allowed_key(value: Any, depth: int) -> bool:
@@ -477,6 +479,35 @@ def _is_allowed_key(value: Any, depth: int) -> bool:
     if isinstance(value, tuple):
         return all(_is_allowed_key(item, depth + 1) for item in value)
     return False
+
+
+def safe_pickle_loads_with_size(
+    data: bytes, *, limits: PickleLimits | None = None
+) -> tuple[Any, int]:
+    """Parse a restricted pickle and return ``(value, consumed_bytes)``.
+
+    ``consumed_bytes`` ends immediately after the STOP opcode.  Uncompressed
+    RPA-1-style indices can be followed by resource data, so callers must not
+    assume the whole input buffer belongs to the index.
+    """
+
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("safe_pickle_loads 只接受 bytes-like 数据")
+    effective_limits = limits or PickleLimits()
+    reader = _Reader(bytes(data), effective_limits)
+    try:
+        value = reader.run()
+    except _Stop as stop:
+        logger.debug(
+            "安全 pickle 解析完成: %d/%d 字节, 栈=%d memo=%d",
+            stop.end,
+            len(data),
+            len(reader.stack),
+            len(reader.memo),
+        )
+        return stop.value, stop.end
+    # ``run`` always either raises _Stop or raises a SafePickleError.
+    raise PickleFormatError("pickle 解析未正常结束")
 
 
 def safe_pickle_loads(data: bytes, *, limits: PickleLimits | None = None) -> Any:
@@ -495,19 +526,4 @@ def safe_pickle_loads(data: bytes, *, limits: PickleLimits | None = None) -> Any
         PickleFormatError: The stream is malformed or has no ``STOP``.
     """
 
-    if not isinstance(data, (bytes, bytearray, memoryview)):
-        raise TypeError("safe_pickle_loads 只接受 bytes-like 数据")
-    effective_limits = limits or PickleLimits()
-    reader = _Reader(bytes(data), effective_limits)
-    try:
-        value = reader.run()
-    except _Stop as stop:
-        logger.debug(
-            "安全 pickle 解析完成: %d 字节, 栈=%d memo=%d",
-            len(data),
-            len(reader.stack),
-            len(reader.memo),
-        )
-        return stop.value
-    # ``run`` always either raises _Stop or raises a SafePickleError.
-    raise PickleFormatError("pickle 解析未正常结束")
+    return safe_pickle_loads_with_size(data, limits=limits)[0]

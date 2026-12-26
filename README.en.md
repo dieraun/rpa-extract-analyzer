@@ -1,4 +1,4 @@
-# RPA Loader Analyzer 2.0.0
+# RPA Loader Analyzer 3.0.0
 
 **English** | [简体中文](README.zh-CN.md) | [Project Home](README.md)
 
@@ -10,6 +10,22 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 > controls, crack commercial content, evade anti-cheat systems, or redistribute game assets.
 > You are responsible for complying with local law, the game EULA, and the scope of your
 > authorization. See [docs/COMPLIANCE.md](docs/COMPLIANCE.md).
+
+## v3.0.0 Highlights
+
+- **Safer static analysis**: Python scope rules now skip enclosing class namespaces
+  from methods, lambdas and nested classes; reads before a local assignment are no
+  longer folded; parameters, loop/with/except/import/del bindings shadow outer constants.
+- **More robust RPA parsing**: uncompressed pickle indexes, including XORed ones, are
+  parsed with their exact STOP length; candidate scoring only materialises the winning
+  key; XOR rule application uses C-speed translation tables.
+- **Windows and local-tool hardening**: directory junctions are skipped and counted
+  toward the scan limit; bare `ffmpeg`/`ffprobe` names resolve only from absolute PATH
+  entries outside the current directory; hardware encoders that exit successfully
+  without a valid output fall back to CPU.
+- **Boundaries and durability**: oversized source/bytecode is rejected before expensive
+  work, non-UTF-8 source returns a structured report, atomic writes call `fsync`, and the
+  GUI media page refuses output inside the game directory.
 
 ## v2.0.0 Highlights
 
@@ -134,7 +150,7 @@ English interface:
 **Help → About** (or `F1`) shows:
 
 - Developer: `dieraun`
-- Build: `2.0.0 (2026-10-30)`
+- Build: `3.0.0 (2026-12-26)`
 - MIT License
 - Repository URL
 - Python / Tk runtime versions

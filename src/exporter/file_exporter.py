@@ -180,6 +180,24 @@ class FileExporter:
             raise ExportError(f"输出目标越出输出目录: {target}")
         return target
 
+    def _ensure_parent(self, target: Path) -> Path:
+        """Create and verify *target*'s parent once per export session."""
+
+        parent = target.parent
+        if parent in self._verified_dirs:
+            return parent
+        parent.mkdir(parents=True, exist_ok=True)
+        if parent.is_symlink():
+            raise ExportError(f"输出父目录是符号链接: {parent}")
+        try:
+            resolved_parent = parent.resolve(strict=True)
+        except OSError as exc:
+            raise ExportError(f"无法解析输出父目录 {parent}: {exc}") from exc
+        if not is_within(self.output_dir, resolved_parent):
+            raise ExportError(f"输出父目录越出输出根: {parent}")
+        self._verified_dirs.add(parent)
+        return parent
+
     def _export_one(
         self, entry: RpaEntry, handle: BinaryIO | None = None
     ) -> ExportedFile:
@@ -198,18 +216,8 @@ class FileExporter:
                 message="目标已存在且未启用覆盖",
             )
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.parent.is_symlink():
-            raise ExportError(f"输出父目录是符号链接: {target.parent}")
-        try:
-            resolved_parent = target.parent.resolve(strict=True)
-        except OSError as exc:
-            raise ExportError(f"无法解析输出父目录 {target.parent}: {exc}") from exc
-        if not is_within(self.output_dir, resolved_parent):
-            raise ExportError(f"输出父目录越出输出根: {target.parent}")
-        self._verified_dirs.add(target.parent)
-
-        temporary = target.parent / f".{target.name}.{uuid.uuid4().hex}.part"
+        parent = self._ensure_parent(target)
+        temporary = parent / f".{target.name}.{uuid.uuid4().hex}.part"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         descriptor = -1
         digest = hashlib.sha256()

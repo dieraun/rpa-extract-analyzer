@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from src import __version__
 from src.gui import AnalyzerApp, _atomic_json, _unique_subdir, main
 from src.update_checker import UpdateInfo
 from src.utils.io_utils import is_within
@@ -48,6 +49,24 @@ class GuiHelperTests(unittest.TestCase):
             root = Path(tmp)
             self.assertTrue(is_within(root, root / "sub" / "file"))
             self.assertFalse(is_within(root, root.parent / "outside"))
+
+    def test_ensure_outside_game_rejects_target_inside_root(self) -> None:
+        from src.i18n import Translator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "game"
+            game.mkdir()
+            app = AnalyzerApp.__new__(AnalyzerApp)
+            app.game_root = game
+            app.translator = Translator("en")
+            with mock.patch("src.gui.messagebox.showerror") as showerror:
+                self.assertFalse(app._ensure_outside_game(game / "video.mp4", "Output MP4"))
+                showerror.assert_called_once()
+            with mock.patch("src.gui.messagebox.showerror") as showerror:
+                self.assertTrue(
+                    app._ensure_outside_game(Path(tmp) / "video.mp4", "Output MP4")
+                )
+                showerror.assert_not_called()
 
     def test_unique_subdir(self) -> None:
         used: set[str] = set()
@@ -183,7 +202,7 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(len(dialogs), 1)
             texts = " ".join(_texts(dialogs[0]))
             self.assertIn("dieraun", texts)
-            self.assertIn("2.0.0", texts)
+            self.assertIn(__version__, texts)
             self.assertIn("MIT", texts)
             dialogs[0].destroy()
         finally:

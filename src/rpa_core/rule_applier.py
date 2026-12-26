@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -40,6 +41,13 @@ _TARGET_ALIASES = {
 
 class RuleError(ValueError):
     """Raised for malformed or unusable XOR rules."""
+
+
+@lru_cache(maxsize=256)
+def _xor_byte_table(byte: int) -> bytes:
+    """Return a 256-byte translation table for one XOR key byte."""
+
+    return bytes(value ^ byte for value in range(256))
 
 
 def _normalise_target(value: Any) -> str:
@@ -151,7 +159,21 @@ class XorRule:
             key_bytes = self.key.to_bytes(length, "big")
         if not key_bytes:
             raise RuleError("XOR 密钥不能为空")
-        return bytes(byte ^ key_bytes[index % len(key_bytes)] for index, byte in enumerate(payload))
+        if not payload:
+            return b""
+        if len(key_bytes) == 1:
+            return payload.translate(_xor_byte_table(key_bytes[0]))
+        # bytes.translate works in C.  For multi-byte keys, transform each
+        # residue class with strided slices and write it back at C speed.
+        result = bytearray(len(payload))
+        key_length = len(key_bytes)
+        for index, key_byte in enumerate(key_bytes):
+            if index >= len(payload):
+                break
+            result[index::key_length] = payload[index::key_length].translate(
+                _xor_byte_table(key_byte)
+            )
+        return bytes(result)
 
     def _check_target(self, requested: str | None) -> None:
         if requested is None:
