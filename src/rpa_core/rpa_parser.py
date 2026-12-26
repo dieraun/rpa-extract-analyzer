@@ -71,6 +71,20 @@ _RAW_PICKLE_START = (
 )
 
 
+# Some modified RPA-3.0 archives keep a decoy key in the header and mask every
+# entry offset/length with a fixed 32-bit value produced by their loader.  The
+# loader seeds a Python-2-compatible MT19937 with an MD5-derived integer and
+# combines two randint() results with three XOR constants:
+#   digest = md5(b"Made with Ren'Py.").hexdigest()
+#   seed = int(md5((digest[:8] + "RPA-3.0").encode()).hexdigest()[:8], 16)
+#   rng = Python2Random(seed)
+#   mask = (((rng.randint(0, 65535) ^ 0xAAAA) << 16)
+#           | (rng.randint(0, 65535) ^ 0x5555)) ^ 0xB6D71648
+# Python 3 random seeding gives a different stream, so the derived mask for
+# this loader family is recorded here and covered by a regression test.
+_RENPY_V3_DYNAMIC_MASK = 0x6F0B28EF
+
+
 @dataclass(frozen=True, slots=True)
 class RpaLimits:
     """Resource ceilings for attacker-controlled archive metadata."""
@@ -605,6 +619,18 @@ def _build_key_candidates(
         candidates.append(_KeyCandidate("plain", None, None, 0))
     else:
         candidates.append(_KeyCandidate("header-key", header_key, header_key, 0))
+        # RPA-3.0 variants used by modified Ren'Py loaders may put a decoy
+        # key in the header and mask offset/length with a PRNG-derived value.
+        # Trying it as an additional candidate is safe: it is selected only if
+        # every segment passes the same range and overlap validation.
+        candidates.append(
+            _KeyCandidate(
+                "dynamic-mask:renpy-v3",
+                _RENPY_V3_DYNAMIC_MASK,
+                _RENPY_V3_DYNAMIC_MASK,
+                5,
+            )
+        )
 
     if rules is not None and rules.has_rules:
         for index, (offset_rule, size_rule) in enumerate(rules.candidate_pairs()):

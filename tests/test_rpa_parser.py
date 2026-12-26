@@ -104,6 +104,49 @@ def build_rpa(
             handle.write(data)
     return path
 
+RENPY_V3_DYNAMIC_MASK = 0x6F0B28EF
+
+
+def build_dynamic_mask_rpa(
+    path: Path,
+    *,
+    files: list[tuple[str, bytes]] | None = None,
+    decoy_key: int = 0x4655434B,
+    gap: bytes = b"\x00" * 17,
+) -> Path:
+    """Build a synthetic RPA-3.0 archive using the dynamic offset/size mask."""
+
+    files = files if files is not None else [
+        ("fonts/demo.bin", b"FONT-DATA"),
+        ("images/picture.bin", b"\x89PNG\r\n\x1a\n" + b"A" * 64),
+        ("cache/table.rpyb", b"RENPY-LOADER-INDEX"),
+    ]
+    marker = b"Made with Ren'Py."
+    header_len = len(f"RPA-3.0 {0:016X} {decoy_key:08X}\n".encode("ascii"))
+    data_start = header_len + len(marker)
+    cursor = data_start
+    index: dict[str, list[tuple[int, int, bytes]]] = {}
+    records: list[tuple[int, bytes]] = []
+    for name, data in files:
+        index[name] = [
+            (cursor ^ RENPY_V3_DYNAMIC_MASK, len(data) ^ RENPY_V3_DYNAMIC_MASK, b"")
+        ]
+        records.append((cursor, data))
+        cursor += len(data) + len(gap)
+    compressed = zlib.compress(pickle.dumps(index, protocol=2))
+    index_offset = cursor
+    header = f"RPA-3.0 {index_offset:016X} {decoy_key:08X}\n".encode("ascii")
+    with path.open("wb") as handle:
+        handle.write(header)
+        handle.write(marker)
+        for offset, data in records:
+            assert handle.tell() == offset
+            handle.write(data)
+            handle.write(gap)
+        assert handle.tell() == index_offset
+        handle.write(compressed)
+    return path
+
 
 def build_multipart_rpa(
     path: Path, name: str, segments: list[tuple[bytes, bytes]], *, key: int = STATIC_KEY
@@ -351,6 +394,23 @@ class RpaParserTests(unittest.TestCase):
         self.assertEqual(len(materialized), 1)
         self.assertEqual(materialized[0][1][0].offset, 100)
         self.assertEqual(materialized[0][1][0].length, 10)
+
+    def test_dynamic_mask_rpa3_roundtrip_without_rules(self) -> None:
+        files = [
+            ("fonts/demo.bin", b"FONT-DATA"),
+            ("images/picture.bin", b"\x89PNG\r\n\x1a\n" + b"A" * 64),
+            ("cache/table.rpyb", b"RENPY-LOADER-INDEX"),
+        ]
+        path = build_dynamic_mask_rpa(self.root / "dynamic.rpa", files=files)
+        archive = parse_archive(path)
+        self.assertEqual(archive.version, "RPA-3.0")
+        self.assertEqual(archive.header_key, 0x4655434B)
+        self.assertEqual(archive.selection, "dynamic-mask:renpy-v3")
+        self.assertEqual(archive.applied_offset_key, RENPY_V3_DYNAMIC_MASK)
+        self.assertEqual(archive.applied_size_key, RENPY_V3_DYNAMIC_MASK)
+        self.assertEqual(sorted(archive.list_names()), sorted(name for name, _ in files))
+        for name, data in files:
+            self.assertEqual(archive.read_entry(name), data)
 
     def test_to_dict_is_json_ready(self) -> None:
         import json

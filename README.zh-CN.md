@@ -1,4 +1,4 @@
-# RPA Loader Analyzer 3.0.0
+# RPA Loader Analyzer 3.0.1
 
 [English](README.en.md) | **简体中文** | [项目首页](README.md)
 
@@ -8,6 +8,17 @@ Windows 单文件 EXE。
 > **用途限制**：仅供对**拥有合法授权**的文件进行技术学习、兼容性研究和数据恢复。
 > 不用于绕过访问控制、破解商业内容、规避反作弊或分发游戏资源。使用者需自行确认
 > 当地法律、游戏许可协议和授权范围。详见 [docs/COMPLIANCE.md](docs/COMPLIANCE.md)。
+
+## v3.0.1 更新
+
+- **修复分析完成后的报错**：翻译模板参数不再与 XOR 规则的 `key` 变量冲突，分析结果与
+  `rules.json` 可正常处理，不再抛出 `TypeError`，每条规则行都能显示密钥。
+- **RPA 导出改为按选择执行**：归档列表支持 Ctrl/Shift 多选、全选按钮与 Ctrl+A；
+  导出按钮只处理选中的归档。未选择任何归档时给出提示，不创建输出目录。
+- **切换语言保留扫描结果**：中英文界面重建后会恢复已发现的 loader 与归档列表，可直接
+  选择并导出。
+- **动态掩码 RPA-3.0 支持**：对头部放置诱饵密钥、用 PRNG 派生的 32 位掩码还原
+  offset/length 的改版归档，引擎会在全部分段通过范围与重叠校验后自动选用正确掩码。
 
 ## v3.0.0 更新
 
@@ -115,8 +126,9 @@ dist\RpaLoaderAnalyzer.exe
 
 1. **扫描与分析**：选择游戏目录，扫描 `renpy/loader.pyo` 和 RPA；一键分析并生成
    `工作目录\rules.json`。
-2. **导出 RPA**：自动使用 `rules.json`（存在时），将全部归档导出到
-   `工作目录\export\<归档名>\`。
+2. **导出 RPA**：自动使用 `rules.json`（存在时）；在列表中单选或按住 Ctrl/Shift 多选
+   （也可用“全选”或 Ctrl+A），只将选中的归档导出到 `工作目录\export\<归档名>\`。
+   未选择任何归档时会弹出提示，不创建目录、不写文件。
 3. **媒体转换**：选择 WebM 和输出 MP4；基于 mp4_merger v4.5，自动验证
    NVIDIA / Intel / AMD 硬件编码器，失败回退 CPU，默认 H.264/AAC（CRF 16 / 320k）。
 
@@ -136,7 +148,7 @@ dist\RpaLoaderAnalyzer.exe
 菜单 **帮助 → 关于** 显示：
 
 - 开发者：`dieraun`
-- 构建版本：`3.0.0 (2026-12-26)`
+- 构建版本：`3.0.1 (2026-12-26)`
 - MIT License
 - 项目仓库地址
 - 当前 Python / Tk 运行时

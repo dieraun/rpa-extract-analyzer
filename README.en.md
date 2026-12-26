@@ -1,4 +1,4 @@
-# RPA Loader Analyzer 3.0.0
+# RPA Loader Analyzer 3.0.1
 
 **English** | [简体中文](README.zh-CN.md) | [Project Home](README.md)
 
@@ -10,6 +10,20 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 > controls, crack commercial content, evade anti-cheat systems, or redistribute game assets.
 > You are responsible for complying with local law, the game EULA, and the scope of your
 > authorization. See [docs/COMPLIANCE.md](docs/COMPLIANCE.md).
+
+## v3.0.1 Highlights
+
+- **Analysis callback fixed**: translation template keys no longer collide with the `key`
+  value for XOR rules, so analysis results and `rules.json` are handled without a
+  `TypeError` and every rule line displays its key.
+- **Selection-based RPA export**: the archive list supports Ctrl/Shift multi-select,
+  Select All and Ctrl+A; the export button handles only selected archives. Exporting
+  with no selection shows a warning and creates no output directory.
+- **Language switch keeps scan results**: rebuilding the bilingual UI retains the
+  discovered loader and archive list so the selection can be exported immediately.
+- **Dynamic-mask RPA-3.0 support**: archives from loaders that store a decoy header key
+  and mask offset/length with a PRNG-derived 32-bit value are normalized automatically
+  once every segment passes range and overlap validation.
 
 ## v3.0.0 Highlights
 
@@ -128,8 +142,10 @@ Double-click to run. The GUI has three tabs:
 
 1. **Scan & Analyze**: choose a game root, scan `renpy/loader.pyo` and RPA archives,
    generate `workspace\rules.json`.
-2. **Export RPA**: use `rules.json` automatically when present, export all archives to
-   `workspace\export\<archive-name>\`.
+2. **Export RPA**: use `rules.json` automatically when present, select one or more
+   archives (Ctrl/Shift, Select All or Ctrl+A) and export only the selected ones to
+   `workspace\export\<archive-name>\`. With no selection a warning is shown and nothing
+   is written.
 3. **Media Convert**: choose a WebM and output MP4; the mp4_merger v4.5 pipeline verifies
    NVIDIA / Intel / AMD encoders, falls back to CPU, and defaults to H.264/AAC
    (CRF 16 / 320k).
@@ -150,7 +166,7 @@ English interface:
 **Help → About** (or `F1`) shows:
 
 - Developer: `dieraun`
-- Build: `3.0.0 (2026-12-26)`
+- Build: `3.0.1 (2026-12-26)`
 - MIT License
 - Repository URL
 - Python / Tk runtime versions

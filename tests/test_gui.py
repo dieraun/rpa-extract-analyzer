@@ -74,6 +74,68 @@ class GuiHelperTests(unittest.TestCase):
         self.assertEqual(_unique_subdir("game", used), "game_2")
         self.assertEqual(_unique_subdir("game", used), "game_3")
 
+    def test_translator_accepts_key_template_value(self) -> None:
+        from src.i18n import Translator
+
+        app = AnalyzerApp.__new__(AnalyzerApp)
+        app.translator = Translator("zh_CN")
+        line = app._t(
+            "log.rule_line",
+            rule_id="asm-xor-0001",
+            target="unknown",
+            key="0xFFFF",
+            confidence=0.35,
+        )
+        self.assertIn("asm-xor-0001", line)
+        self.assertIn("key=0xFFFF", line)
+        direct = Translator("en")(
+            "log.rule_line",
+            rule_id="asm-xor-0001",
+            target="unknown",
+            key="0xAAAA",
+            confidence=0.5,
+        )
+        self.assertIn("key=0xAAAA", direct)
+
+    def test_selected_archives_and_select_all(self) -> None:
+        class _FakeTree:
+            def __init__(self, rows: dict[str, tuple[str, str]]) -> None:
+                self.rows = rows
+                self._selection: tuple[str, ...] = ()
+
+            def selection(self) -> tuple[str, ...]:
+                return self._selection
+
+            def item(self, iid: str, option: str):
+                if option == "values":
+                    return self.rows.get(iid, ())
+                return None
+
+            def get_children(self) -> tuple[str, ...]:
+                return tuple(self.rows)
+
+            def selection_set(self, items: tuple[str, ...]) -> None:
+                self._selection = tuple(items)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            archives = [base / "a.rpa", base / "b.rpa", base / "c.rpa"]
+            app = AnalyzerApp.__new__(AnalyzerApp)
+            app.archives = list(archives)
+            app.archive_tree = _FakeTree(
+                {
+                    "i1": (str(archives[0]), "1 B"),
+                    "i2": (str(archives[1]), "2 B"),
+                    "i3": (str(archives[2]), "3 B"),
+                    "bad": (str(base / "not-in-scan.rpa"), "3 B"),
+                }
+            )
+            self.assertEqual(app._selected_archives(), [])
+            app.archive_tree.selection_set(("i2", "bad", "i1", "i2"))
+            self.assertEqual(app._selected_archives(), [archives[1], archives[0]])
+            self.assertEqual(app._on_archive_select_all(), "break")
+            self.assertEqual(app._selected_archives(), archives)
+
     def test_gui_scan_analyze_export_workflow(self) -> None:
         try:
             import tkinter as tk
@@ -83,14 +145,34 @@ class GuiHelperTests(unittest.TestCase):
             root_dir = Path(tmp)
             game = root_dir / "game"
             (game / "renpy").mkdir(parents=True)
-            (game / "renpy" / "loader.pyo").write_bytes(
-                b"\x03\xf3\r\n\x00\x00\x00\x00bad"
-            )
+            # The GUI callback contract is tested with a deterministic analyser
+            # report: py_compile would emit the host bytecode version, which
+            # uncompyle6 does not support on every Python version the project
+            # supports (for example the Windows Python 3.14 build).
             loader_source = game / "renpy" / "loader.py"
             loader_source.write_text(
-                "KEY = 0xDEADBEEF\noffset = raw ^ KEY\nsize = raw2 ^ KEY\n",
+                "KEY = 0x1234\nvalue = raw ^ KEY\n",
                 encoding="utf-8",
             )
+            analysis_report = {
+                "schema": "rpa-loader-analyzer/rules-v1",
+                "source": str(loader_source),
+                "analysis": "ast",
+                "parse": {"ok": True, "mode": "ast", "warnings": []},
+                "rules": [
+                    {
+                        "id": "xor-0001",
+                        "target": "offset",
+                        "key_int": 0x1234,
+                        "key_hex": "0x1234",
+                        "key_bytes_hex": None,
+                        "confidence": 0.85,
+                    }
+                ],
+                "findings": [],
+                "warnings": [],
+                "stats": {"xor_nodes": 1, "rule_count": 1},
+            }
             build_rpa(game / "game.rpa")
             work = root_dir / "work"
 
@@ -114,9 +196,32 @@ class GuiHelperTests(unittest.TestCase):
                     self.assertTrue(_pump(root, app))
                     self.assertEqual(len(app.archives), 1)
                     app.loader_path.set(str(loader_source))
-                    app._start_analysis()
-                    self.assertTrue(_pump(root, app))
+                    with mock.patch(
+                        "src.gui.analyze_loader", return_value=analysis_report
+                    ) as analyzer:
+                        app._start_analysis()
+                        self.assertTrue(_pump(root, app))
+                        analyzer.assert_called_once_with(loader_source)
                     self.assertTrue((work / "rules.json").is_file())
+                    saved_report = json.loads(
+                        (work / "rules.json").read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(saved_report["rules"][0]["key_hex"], "0x1234")
+                    log_text = "\n".join(app._log_lines)
+                    self.assertIn("key=0x1234", log_text)
+                    self.assertNotIn("ERROR", log_text)
+                    with mock.patch(
+                        "src.gui.messagebox.showwarning"
+                    ) as showwarning:
+                        app._start_export()
+                        self.assertEqual(showwarning.call_count, 1)
+                        self.assertEqual(
+                            showwarning.call_args.args[0],
+                            app._t("message.export_no_selection.title"),
+                        )
+                    app.archive_tree.selection_set(
+                        app.archive_tree.get_children()[0]
+                    )
                     app._start_export()
                     self.assertTrue(_pump(root, app))
                     self.assertTrue(

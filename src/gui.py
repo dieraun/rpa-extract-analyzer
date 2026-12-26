@@ -139,8 +139,10 @@ class AnalyzerApp:
             )
         self.log(self._t("log.intro"))
 
-    def _t(self, key: str, **values: Any) -> str:
-        return self.translator(key, **values)
+    def _t(self, template_key: str, **values: Any) -> str:
+        # The parameter cannot be named ``key``: log.rule_line passes a
+        # keyword named ``key`` (the XOR key) and would otherwise collide.
+        return self.translator(template_key, **values)
 
     # ------------------------------------------------------------------ UI
     def _configure_style(self) -> None:
@@ -474,7 +476,13 @@ class AnalyzerApp:
         ).grid(row=1, column=0, sticky="w", pady=(4, 6))
 
         columns = ("archive", "size")
-        self.archive_tree = ttk.Treeview(tab, columns=columns, show="headings", height=10)
+        self.archive_tree = ttk.Treeview(
+            tab,
+            columns=columns,
+            show="headings",
+            height=10,
+            selectmode="extended",
+        )
         self.archive_tree.heading("archive", text=self._t("export.col.archive"))
         self.archive_tree.heading("size", text=self._t("export.col.size"))
         self.archive_tree.column("archive", width=760, stretch=True)
@@ -483,6 +491,8 @@ class AnalyzerApp:
         scroll = ttk.Scrollbar(tab, orient="vertical", command=self.archive_tree.yview)
         scroll.grid(row=2, column=1, sticky="ns")
         self.archive_tree.configure(yscrollcommand=scroll.set)
+        self.archive_tree.bind("<Control-a>", self._on_archive_select_all)
+        self.archive_tree.bind("<Control-A>", self._on_archive_select_all)
 
         controls = ttk.Frame(tab)
         controls.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 0))
@@ -492,13 +502,20 @@ class AnalyzerApp:
             text=self._t("export.overwrite"),
             variable=self.overwrite_export,
         ).grid(row=0, column=0, sticky="w")
+        select_all_button = ttk.Button(
+            controls,
+            text=self._t("export.select_all"),
+            command=self._select_all_archives,
+        )
+        select_all_button.grid(row=0, column=1, padx=(0, 6))
+        self._action_buttons.append(select_all_button)
         export_button = ttk.Button(
             controls,
             text=self._t("export.button"),
             style="Accent.TButton",
             command=self._start_export,
         )
-        export_button.grid(row=0, column=1)
+        export_button.grid(row=0, column=2)
         self._action_buttons.append(export_button)
 
         ttk.Progressbar(
@@ -506,12 +523,12 @@ class AnalyzerApp:
             variable=self.export_progress,
             maximum=100.0,
             mode="determinate",
-        ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ).grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         ttk.Label(
             controls,
             textvariable=self.export_progress_text,
             style="Hint.TLabel",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
     def _build_media_tab(self, notebook: ttk.Notebook) -> None:
         tab = ttk.Frame(notebook, padding=10)
@@ -608,6 +625,19 @@ class AnalyzerApp:
         for child in self.root.winfo_children():
             child.destroy()
         self._build_ui()
+        if self.loader is not None or self.archives:
+            self.scan_tree.delete(*self.scan_tree.get_children())
+            self.archive_tree.delete(*self.archive_tree.get_children())
+            if self.loader is not None:
+                self.scan_tree.insert(
+                    "", "end", values=("loader.pyo", str(self.loader))
+                )
+            for archive in self.archives:
+                try:
+                    size = f"{archive.stat().st_size:,} B"
+                except OSError:
+                    size = "?"
+                self._insert_archive_rows(archive, size)
         for line in existing_log:
             self._append_log_text(line)
         try:
@@ -801,6 +831,36 @@ class AnalyzerApp:
             self._scan_done,
         )
 
+    def _insert_archive_rows(self, archive: Path, size: str) -> None:
+        self.scan_tree.insert("", "end", values=("RPA", str(archive)))
+        self.archive_tree.insert("", "end", values=(str(archive), size))
+
+    def _on_archive_select_all(self, _event: Any = None) -> str:
+        self._select_all_archives()
+        return "break"
+
+    def _select_all_archives(self) -> None:
+        items = self.archive_tree.get_children()
+        if items:
+            self.archive_tree.selection_set(items)
+
+    def _selected_archives(self) -> list[Path]:
+        archive_tree = getattr(self, "archive_tree", None)
+        if archive_tree is None:
+            return []
+        by_text = {str(path): path for path in self.archives}
+        selected: list[Path] = []
+        seen: set[Path] = set()
+        for item in archive_tree.selection():
+            values = archive_tree.item(item, "values")
+            if not values:
+                continue
+            path = by_text.get(str(values[0]))
+            if path is not None and path not in seen:
+                seen.add(path)
+                selected.append(path)
+        return selected
+
     def _scan_done(self, layout: Any) -> None:
         self.game_root = layout.root
         self.archives = list(layout.archives)
@@ -814,12 +874,11 @@ class AnalyzerApp:
             self.loader_path.set("")
             self.log(self._t("log.no_loader"), level="WARNING")
         for archive in layout.archives:
-            self.scan_tree.insert("", "end", values=("RPA", str(archive)))
             try:
                 size = f"{archive.stat().st_size:,} B"
             except OSError:
                 size = "?"
-            self.archive_tree.insert("", "end", values=(str(archive), size))
+            self._insert_archive_rows(archive, size)
         self.summary.set(
             self._t(
                 "summary.scan",
@@ -936,6 +995,13 @@ class AnalyzerApp:
                 self._t("message.no_archive.text"),
             )
             return
+        archives = self._selected_archives()
+        if not archives:
+            messagebox.showwarning(
+                self._t("message.export_no_selection.title"),
+                self._t("message.export_no_selection.text"),
+            )
+            return
         export_root = self._export_dir()
         if not self._ensure_outside_game(
             export_root, self._t("label.export_dir")
@@ -948,7 +1014,6 @@ class AnalyzerApp:
                 self._t("message.missing_game_root.text"),
             )
             return
-        archives = list(self.archives)
         rules_path = self._rules_path()
         overwrite = self.overwrite_export.get()
         self.export_progress.set(0.0)

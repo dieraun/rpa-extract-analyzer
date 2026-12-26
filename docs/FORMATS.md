@@ -76,6 +76,7 @@ real_length = raw_length ^ size_key
 - offset 与 size 使用不同 key；
 - 压缩索引本身被 XOR（显式 `index` 规则或 header key 回退）；
 - 未压缩的原始 pickle 索引，包括整体被 XOR 后仍为原始 pickle 的索引。此时索引长度按 STOP 操作码精确计算，索引后的资源数据不计入索引区域。
+- 改版 RPA-3.0 的**动态掩码索引**：头部可保留诱饵 key，而每个分段的 `offset`/`length` 实际与加载器通过 Python 2 风格 MT19937（种子由 MD5 派生）算出的同一 32 位掩码异或。解析器内置该加载器族候选；仅当全部条目均通过范围、前缀及索引重叠校验时才选用，报告中以 `dynamic-mask:renpy-v3` 标明。
 
 候选 key 的评分要求**全部**分段满足：
 

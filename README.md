@@ -1,4 +1,4 @@
-# RPA Loader Analyzer 3.0.0
+# RPA Loader Analyzer 3.0.1
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -8,6 +8,17 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 [Full English README](README.en.md) · [完整中文说明](README.zh-CN.md)
 
 ![RPA Loader Analyzer GUI](docs/gui.png)
+
+## v3.0.1 Highlights
+
+- Fixed the analysis callback `TypeError` when a rule's `key` was formatted into a
+  translated log line.
+- RPA export now handles only selected archives, with Ctrl/Shift multi-select, Select All
+  and Ctrl+A; an empty selection warns without creating output. Language switches keep
+  the scanned loader/archive list.
+- Added automatic normalization for dynamic-mask RPA-3.0 archives whose header key is a
+  decoy and whose entries are masked with a loader-derived 32-bit value. Rebuilt and
+  verified on Windows with Python 3.14 against a real archive.
 
 ## v3.0.0 Highlights
 
@@ -36,7 +47,7 @@ bilingual GUI, automatic update checking, and a Windows single-file executable.
 ## Download
 
 - [dist/RpaLoaderAnalyzer.exe](dist/RpaLoaderAnalyzer.exe) — Windows 10/11 x64
-- Source: `main` branch; version `v3.0.0`
+- Source: `main` branch; version `v3.0.1`
 
 ## Quick Start
 

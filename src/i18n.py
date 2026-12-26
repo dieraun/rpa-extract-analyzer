@@ -97,11 +97,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "scan.col.path": "路径",
         "scan.hint": "分析优先使用 uncompyle6 + AST；失败时自动使用 xdis 反汇编。",
         "export.path_info": "导出位置: {export}    规则文件: {rules}",
-        "export.hint": "先扫描游戏；存在 rules.json 时会自动用于还原魔改 offset/size。",
+        "export.hint": (
+            "先扫描游戏；在列表中按住 Ctrl 或 Shift 可多选要导出的 RPA；"
+            "存在 rules.json 时会自动用于还原魔改 offset/size。"
+        ),
         "export.col.archive": "RPA 归档",
         "export.col.size": "大小",
         "export.overwrite": "允许覆盖已存在的输出文件",
-        "export.button": "导出全部 RPA",
+        "export.select_all": "全选",
+        "export.button": "导出选中的 RPA",
         "media.input": "输入 WebM",
         "media.output": "输出 MP4",
         "media.save_as": "另存为…",
@@ -204,6 +208,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "message.no_archive.title": "没有归档",
         "message.no_archive.text": "请先扫描游戏目录。",
+        "message.export_no_selection.title": "未选择归档",
+        "message.export_no_selection.text": (
+            "请先在列表中选择要导出的 RPA 归档（可按住 Ctrl 或 Shift 多选）。"
+        ),
         "message.missing_game_root.title": "缺少游戏根目录",
         "message.missing_game_root.text": "请先扫描游戏目录。",
         "message.export_partial.title": "导出完成但有失败",
@@ -254,13 +262,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "export.path_info": "Export to: {export}    Rules: {rules}",
         "export.hint": (
-            "Scan the game first. If rules.json exists it is used to restore "
-            "patched offsets/sizes."
+            "Scan the game first. Hold Ctrl or Shift in the list to select "
+            "one or more RPA archives. If rules.json exists it is used to "
+            "restore patched offsets/sizes."
         ),
         "export.col.archive": "RPA archive",
         "export.col.size": "Size",
         "export.overwrite": "Overwrite existing output files",
-        "export.button": "Export All RPA",
+        "export.select_all": "Select All",
+        "export.button": "Export Selected RPA",
         "media.input": "Input WebM",
         "media.output": "Output MP4",
         "media.save_as": "Save as…",
@@ -377,6 +387,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "message.no_archive.title": "No archives",
         "message.no_archive.text": "Scan the game directory first.",
+        "message.export_no_selection.title": "No archives selected",
+        "message.export_no_selection.text": (
+            "Select one or more RPA archives in the list first "
+            "(hold Ctrl or Shift for multiple selection)."
+        ),
         "message.missing_game_root.title": "Missing game root",
         "message.missing_game_root.text": "Scan the game directory first.",
         "message.export_partial.title": "Export completed with failures",
@@ -404,10 +419,10 @@ class Translator:
     def __init__(self, language: str) -> None:
         self.language = normalize_language(language) or DEFAULT_LANGUAGE
 
-    def __call__(self, key: str, **values: Any) -> str:
-        template = TRANSLATIONS.get(self.language, {}).get(key)
+    def __call__(self, template_key: str, **values: Any) -> str:
+        template = TRANSLATIONS.get(self.language, {}).get(template_key)
         if template is None:
-            template = TRANSLATIONS[DEFAULT_LANGUAGE].get(key, key)
+            template = TRANSLATIONS[DEFAULT_LANGUAGE].get(template_key, template_key)
         try:
             return template.format(**values)
         except (KeyError, IndexError, ValueError):
